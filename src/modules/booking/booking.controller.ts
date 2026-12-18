@@ -1,6 +1,6 @@
 import sendResponse from "../../utils/sendResponse";
 import type { Request, Response } from "express";
-import { bookingService } from "./booking.service";
+import { bookingService } from './booking.service';
 import { pool } from "../../config/db";
 import {eventService} from "../event/event.service";
 
@@ -106,44 +106,66 @@ const getUserBookings = async (req: Request, res: Response) => {
 };
 
 const cancelBooking = async (req: Request, res: Response) => {
-  try {
+  try {    
     const { id } = req.params! as { id: string };
 
-    if(Object.keys(req.body).length === 0 || req.body === "" ){
-        return res.status(400).json({ message: "At least one field required to update event" });
-    }
+    const bookingsInfo = await pool.query(`SELECT 
+    b.id,
+    json_build_object(
+      'id', e.id,
+      'title', e.title,
+      'date', e.date,
+      'location', e.location
+    ) as event,
+    b.attendee_id,
+    b.tickets_booked,
+    b.total_price,
+    b.status,
+    b.created_at
+    FROM bookings b
+    JOIN events e ON b.event_id = e.id
+    where b.id=$1`, [id]);
 
-    const event = await pool.query(`SELECT * FROM events where id=$1`, [id]);
-    if (event.rows.length === 0) {
+    const bookingsResultInfo = bookingsInfo.rows[0];
+    if (bookingsInfo.rows.length === 0) {
       sendResponse(res, {
         statusCode: 404,
         success: false,
-        message: "Event not found",
+        message: "Booking not found",
       });
-    }
+    } 
 
-    const event_organizer_id = event.rows[0].organizer_id;
-    const organizer_id = req.user.id;
-
-    if(event_organizer_id !== organizer_id){
-      sendResponse(res, {
-        statusCode: 403,
-        success: false,
-        message: "Not the owner",
-      });
-    }
-
-    const total_tickets_sold = event.rows[0].total_seats - event.rows[0].available_seats;
-
-    if(req.body.total_seats < total_tickets_sold){
+    const currentDate = Date.now();
+    const bookingServiceDate = new Date(bookingsResultInfo.event.date).getTime();
+    if(currentDate>bookingServiceDate){
       sendResponse(res, {
         statusCode: 400,
         success: false,
-        message: "The new total is lower than the tickets already sold",
+        message: "A booking cannot be cancelled after the event has started",
       });
     }
 
-    const result = await bookingService.updateBookingStatusFromDB("", parseInt(id));
+    console.log(bookingsResultInfo.attendee_id);
+    console.log(req.user.id);
+    
+    if(bookingsResultInfo.attendee_id !== req.user.id){
+      sendResponse(res, {
+        statusCode: 403,
+        success: false,
+        message: "Booking belongs to another user",
+      });
+    }
+
+
+    if(bookingsResultInfo.status === "cancelled"){
+      sendResponse(res, {
+        statusCode: 409,
+        success: false,
+        message: "Already cancelled",
+      });
+    }
+
+    const result = await bookingService.updateBookingStatusFromDB(parseInt(id));
 
     sendResponse(res, {
       statusCode: 200,
